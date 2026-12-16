@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hull3d_lab demo</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0; display: grid; grid-template-columns: 280px 1fr; height: 100vh; }
+  aside { padding: 16px; border-right: 1px solid #8884; overflow: auto; }
+  label { display: block; margin: 10px 0 4px; font-size: 13px; }
+  select, input, button { width: 100%; box-sizing: border-box; padding: 6px; font: inherit; }
+  button { margin-top: 12px; cursor: pointer; }
+  pre { font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+  canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  .hint { font-size: 12px; opacity: 0.7; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>hull3d_lab</h1>
+  <p class="hint">Exact 3D convex hulls. Drag to rotate.</p>
+  <label for="kind">Point cloud</label>
+  <select id="kind"></select>
+  <label for="n">Points</label>
+  <input id="n" type="number" min="4" max="200000" value="2000">
+  <label for="algo">Algorithm</label>
+  <select id="algo">
+    <option value="quickhull">quickhull</option>
+    <option value="incremental">randomized incremental</option>
+  </select>
+  <label for="seed">Seed</label>
+  <input id="seed" type="number" value="1">
+  <label><input id="showPts" type="checkbox" checked style="width:auto"> show input points</label>
+  <button id="run">Compute hull</button>
+  <pre id="stats"></pre>
+</aside>
+<canvas id="view"></canvas>
+<script type="module">
+import { convexHull, generate, GENERATORS, predicateStats, resetPredicateStats } from '../src/index.js';
+
+const $ = (id) => document.getElementById(id);
+for (const k of Object.keys(GENERATORS)) $('kind').add(new Option(k, k));
+$('kind').value = 'ball';
+
+const canvas = $('view');
+const ctx = canvas.getContext('2d');
+let points = [], hull = null, yaw = 0.6, pitch = -0.4, dragging = null, center = [0, 0, 0], radius = 1;
+
+function run() {
+  points = generate($('kind').value, Number($('n').value), Number($('seed').value));
+  resetPredicateStats();
+  const t0 = performance.now();
+  hull = convexHull(points, { algorithm: $('algo').value, seed: Number($('seed').value) });
+  const ms = performance.now() - t0;
+  const lo = [0, 1, 2].map((k) => Math.min(...points.map((p) => p[k])));
+  const hi = [0, 1, 2].map((k) => Math.max(...points.map((p) => p[k])));
+  center = lo.map((v, k) => (v + hi[k]) / 2);
+  radius = Math.max(1e-12, Math.hypot(...hi.map((v, k) => v - lo[k])) / 2);
+  $('stats').textContent = [
+    `dimension  ${hull.dimension}`,
+    `vertices   ${hull.vertices.length}`,
+    `faces      ${hull.faces.length} (${hull.triangles.length} tris)`,
+    `volume     ${hull.volume.toPrecision(8)}`,
+    `area       ${hull.area.toPrecision(8)}`,
+    `time       ${ms.toFixed(1)} ms`,
+    `exact      ${predicateStats.exact} of ${predicateStats.exact + predicateStats.filtered} predicates`,
+  ].join('\n');
+  draw();
+}
+
+function transform(p) {
+  const x = (p[0] - center[0]) / radius, y = (p[1] - center[1]) / radius, z = (p[2] - center[2]) / radius;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const x1 = cy * x + sy * z, z1 = -sy * x + cy * z;
+  const y1 = cp * y - sp * z1, z2 = sp * y + cp * z1;
+  return [x1, y1, z2];
+}
+
+function draw() {
+  const dpr = devicePixelRatio || 1;
+  canvas.width = canvas.clientWidth * dpr;
+  canvas.height = canvas.clientHeight * dpr;
+  const s = Math.min(canvas.width, canvas.height) * 0.42;
+  const ox = canvas.width / 2, oy = canvas.height / 2;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!hull) return;
+  const T = new Map();
+  const get = (i) => { if (!T.has(i)) T.set(i, transform(points[i])); return T.get(i); };
+  const scr = (q) => [ox + q[0] * s, oy - q[1] * s];
+  if ($('showPts').checked) {
+    ctx.fillStyle = '#88888888';
+    const step = Math.max(1, Math.floor(points.length / 20000));
+    for (let i = 0; i < points.length; i += step) {
+      const [x, y] = scr(transform(points[i]));
+      ctx.fillRect(x - dpr, y - dpr, 2 * dpr, 2 * dpr);
+    }
+  }
+  const polys = hull.faces.map((f) => {
+    const q = f.map(get);
+    const n = [0, 0, 0];
+    for (let k = 1; k + 1 < q.length; k++) {
+      const u = q[k].map((v, j) => v - q[0][j]), w = q[k + 1].map((v, j) => v - q[0][j]);
+      n[0] += u[1] * w[2] - u[2] * w[1]; n[1] += u[2] * w[0] - u[0] * w[2]; n[2] += u[0] * w[1] - u[1] * w[0];
+    }
+    const len = Math.hypot(...n) || 1;
+    return { q, n: n.map((v) => v / len), depth: q.reduce((a, p) => a + p[2], 0) / q.length };
+  });
+  polys.sort((a, b) => a.depth - b.depth);
+  for (const { q, n } of polys) {
+    const facing = n[2] > 0; // right handed view: +z points at the viewer
+    const light = Math.max(0.15, n[0] * -0.4 + n[1] * 0.5 + n[2] * 0.75);
+    ctx.beginPath();
+    q.forEach((p, k) => { const [x, y] = scr(p); k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.closePath();
+    if (facing) {
+      ctx.fillStyle = `hsla(205, 70%, ${25 + 45 * light}%, 0.85)`;
+      ctx.fill();
+    }
+    ctx.strokeStyle = facing ? '#0d2a40' : '#4a6a8a40';
+    ctx.lineWidth = dpr;
+    ctx.stroke();
+  }
+}
+
+canvas.addEventListener('pointerdown', (e) => { dragging = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointerup', () => { dragging = null; });
+canvas.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  yaw += (e.clientX - dragging[0]) * 0.01;
+  pitch = Math.max(-1.5, Math.min(1.5, pitch + (e.clientY - dragging[1]) * 0.01));
+  dragging = [e.clientX, e.clientY];
+  draw();
+});
+addEventListener('resize', draw);
+$('run').addEventListener('click', run);
+$('showPts').addEventListener('change', draw);
+run();
+</script>
+</body>
+</html>
