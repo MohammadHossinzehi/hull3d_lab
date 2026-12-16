@@ -1,0 +1,17 @@
+{
+  "name": "hull3d_lab",
+  "version": "1.0.0",
+  "description": "Exact 3D convex hulls in zero dependency JavaScript: quickhull and randomized incremental construction on filtered exact predicates, checked against a brute force oracle.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": "./src/index.js",
+  "bin": { "hull3d": "bin/hull3d.js" },
+  "scripts": {
+    "test": "node --test",
+    "bench": "node bench/bench.js",
+    "demo": "python3 -m http.server 8000"
+  },
+  "engines": { "node": ">=18" },
+  "keywords": ["convex hull", "quickhull", "computational geometry", "exact predicates", "3d"],
+  "license": "MIT"
+}
